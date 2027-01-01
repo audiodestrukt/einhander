@@ -34,9 +34,21 @@ case "$FAB_TGT" in pcbway|both) python3 "$SELF/gen_bom.py" "$B" --fab pcbway -o 
 
 echo "[4/5] CPL / placement -> JLCPCB columns, filtered to assembled (BOM) parts only"
 kicad-cli pcb export pos --format csv --units mm --side both -o "$FAB/${NAME}-cpl-raw.csv" "$B" >/dev/null
-python3 - "$FAB/${NAME}-cpl-raw.csv" "$FAB/${NAME}-cpl.csv" "$FAB/${NAME}-bom.csv" "$FAB/${NAME}-bom-pcbway.csv" <<'PYEOF'
+# tscircuit exports every footprint as front-side, with a bottom part's pads on B.Cu: take the side from the pads.
+"${CIRCUIT_SKILLS_KICAD_PYTHON:-/usr/bin/python3}" - "$B" > "$FAB/${NAME}-sides.txt" 2>/dev/null <<'PYEOF'
+import sys
+sys.path.insert(0, "/usr/lib/python3/dist-packages")
+import pcbnew
+b = pcbnew.LoadBoard(sys.argv[1])
+for f in b.GetFootprints():
+    smd = [p for p in f.Pads() if p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD]
+    if smd and all(p.IsOnLayer(pcbnew.B_Cu) and not p.IsOnLayer(pcbnew.F_Cu) for p in smd): print(f.GetReference(), "Bottom")
+    elif smd and all(p.IsOnLayer(pcbnew.F_Cu) and not p.IsOnLayer(pcbnew.B_Cu) for p in smd): print(f.GetReference(), "Top")
+PYEOF
+python3 - "$FAB/${NAME}-cpl-raw.csv" "$FAB/${NAME}-cpl.csv" "$FAB/${NAME}-sides.txt" "$FAB/${NAME}-bom.csv" "$FAB/${NAME}-bom-pcbway.csv" <<'PYEOF'
 import csv, sys
 raw, out = sys.argv[1], sys.argv[2]
+sides = dict(l.split() for l in open(sys.argv.pop(3)) if l.strip())
 placed = set()                                        # designators that ARE in the assembly BOM
 for bf in sys.argv[3:]:
     try:
@@ -55,10 +67,14 @@ with open(out, "w", newline="") as f:
         if not ref or (placed and ref not in placed):  # drop holes + hand-solder (not in the BOM)
             continue
         side = (r.get("Side") or "top").strip().capitalize()   # Top / Bottom
+        if sides.get(ref, side) != side:
+            side = sides[ref]; moved = globals().get("moved", 0) + 1
         w.writerow([ref, r.get("PosX", ""), r.get("PosY", ""), side, r.get("Rot", "")]); n += 1
-print(f"      CPL: {n} placed parts (matched to BOM designators)")
+nb = sum(1 for r in csv.DictReader(open(out)) if r["Layer"] == "Bottom")
+print(f"      CPL: {n} placed parts (matched to BOM designators): {n - nb} top, {nb} bottom"
+      + (f"; {globals().get('moved', 0)} had the wrong side in KiCad's footprint record, taken from their pads" if globals().get("moved") else ""))
 PYEOF
-rm -f "$FAB/${NAME}-cpl-raw.csv"
+rm -f "$FAB/${NAME}-cpl-raw.csv" "$FAB/${NAME}-sides.txt"
 echo "[5/5] Zip Gerbers + drill -> ${NAME}-gerbers.zip"
 cd "$FAB"
 rm -f "${NAME}-gerbers.zip"

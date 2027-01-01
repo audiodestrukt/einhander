@@ -43,6 +43,10 @@ This board, two runs: 0 open, 0 shorts, 0 hole pairs under 0.5 mm, 0 vias in pad
 scripts/route_dense.sh` prints `ORDERABLE`. Left to JLCPCB's placement preview: a tape orientation they
 correct on their side, which no offline check sees.
 
+**Correction:** the first bundle from this pipeline listed all 27 parts as Top. 18 of them (the 0402/0805
+parts round the RP2040) are on the bottom: tscircuit exports every footprint as front-side. `make_fab.sh`
+now takes the side from the pads and `check_cpl.py` fails on a mismatch. Assembly is two-sided.
+
 ## Result (wrong-rules runs)
 
 |                      | Shipped `../pcb` (July, hand-finished) | `../pcb-rerun` (Oct, unattended) | this run |

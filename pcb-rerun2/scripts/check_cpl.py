@@ -14,8 +14,10 @@ For every part in the placement file, from the pad positions on the board:
   rotation it should carry;
 - a two-pad part: the pads must lie along the part's own X axis (the library zero for chip parts). Which
   pad is left does not matter for resistors and capacitors;
-- anything else (several pads, no import to compare with; or a part on the bottom side) is UNVERIFIED and
-  fails, unless named in --accept.
+- the side: the placement file's Layer must be the side the part's SMD pads are on (tscircuit exports every
+  footprint as front-side, with a bottom part's pads on B.Cu, so KiCad's own position file says Top);
+- anything else (several pads and no import to compare with; or a bottom-side part that is not a plain
+  two-pad one) is UNVERIFIED and fails, unless named in --accept.
 Exits 1 on any FAIL or UNVERIFIED. What it cannot see: a library part whose tape orientation JLCPCB
 corrects on their side. Their placement preview is the only check for that.
 """
@@ -63,8 +65,12 @@ for row in csv.DictReader(open(A.cpl)):
     pads = local_pads(fp)
     name = str(fp.GetFPID().GetLibItemName())
     imp = imports / f"{name}.tsx"
-    if fp.GetLayer() != pcbnew.F_Cu:
-        print(f"  UNVERIFIED  {ref}: bottom side"); bad += 1; continue
+    smd = [p for p in fp.Pads() if p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD]
+    bottom = bool(smd) and all(p.IsOnLayer(pcbnew.B_Cu) and not p.IsOnLayer(pcbnew.F_Cu) for p in smd)
+    if (row["Layer"].strip().lower() == "bottom") != bottom:
+        print(f"  FAIL        {ref}: placement file says {row['Layer']}, its pads are on the {'bottom' if bottom else 'top'}"); bad += 1; continue
+    if bottom and (imp.exists() or len(pads) != 2):
+        print(f"  UNVERIFIED  {ref}: bottom side and not a two-pad part (mirrored rotation is not checked here)"); bad += 1; continue
     if imp.exists():
         ref_pads = {n: (float(x), float(y)) for n, x, y in PAD.findall(imp.read_text())}
         common = sorted(set(pads) & set(ref_pads))
@@ -85,7 +91,7 @@ for row in csv.DictReader(open(A.cpl)):
     elif len(pads) == 2:
         (x1, y1), (x2, y2) = pads.values()
         if abs(y1 - y2) < 0.05 and abs(x1 - x2) > 0.1:
-            print(f"  ok          {ref}: {rot:g} deg, two pads along X")
+            print(f"  ok          {ref}: {rot:g} deg, two pads along X{', bottom' if bottom else ''}")
         else:
             print(f"  FAIL        {ref}: pads are drawn along Y at a reported {rot:g} deg: the placement file should say {(rot + 90) % 180:g}"); bad += 1
     else:
