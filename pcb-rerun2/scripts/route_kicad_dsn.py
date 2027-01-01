@@ -68,6 +68,51 @@ def grow_keepouts(dsn_text, margin_um):
     return re.sub(r'(\(keepout "[^"]*" \(polygon )(\S+ \S+)\s+([-\d.\s]+?)(?=\))', grow, dsn_text)
 
 
+def via_rules(pcbnew, board, dsn_text, hole_gap, no_via_in_pad, max_pad):
+    """What a router does not know about vias, written into the DSN as via keep-outs.
+
+    A Specctra router checks copper clearance only. The fab also wants drilled holes a set distance apart
+    (edge to edge), and open vias kept out of SMD pads (solder wicks down the hole). KiCad writes
+    `(attach off)` on pad stacks, and Freerouting 2.6 still drops vias on SOIC pads.
+    """
+    import re
+    m = re.search(r'\(via "?Via\[[^\]]*\]_(\d+):(\d+)_um', dsn_text)
+    vd, vh = (int(m.group(1)), int(m.group(2))) if m else (600, 300)      # the router's via: pad, hole (um)
+    tol, out, nh, npad = 20, [], 0, 0                                      # tol: KiCad rounds session coordinates
+    layers = re.findall(r'\(layer "?([\w.]+)"?\s*\(type', dsn_text)
+    um = lambda v: v / 1000.0
+    if hole_gap:
+        g = hole_gap * 1000
+        holes = [(p.GetPosition(), max(p.GetDrillSize().x, p.GetDrillSize().y)) for f in board.GetFootprints() for p in f.Pads() if p.GetDrillSize().x > 0]
+        holes += [(t.GetPosition(), t.GetDrill()) for t in board.GetTracks() if t.GetClass() == 'PCB_VIA']
+        for pos, d in holes:       # keep-out is tested against the via's copper: centre distance >= hole/2 + gap + vh/2
+            dia = 2 * (um(d) / 2 + g + vh / 2 - vd / 2 + tol)
+            if dia > 0:
+                out += [f'    (via_keepout "" (circle {l} {dia:.0f} {um(pos.x):.1f} {-um(pos.y):.1f}))' for l in layers]
+                nh += 1
+    if no_via_in_pad:
+        for f in board.GetFootprints():
+            for p in f.Pads():
+                bb = p.GetBoundingBox()
+                if p.GetAttribute() != pcbnew.PAD_ATTRIB_SMD or min(p.GetSize().x, p.GetSize().y) > max_pad * 1e6:
+                    continue
+                # the via's hole stays off the pad: its copper may touch the pad edge
+                grow = vh / 2 - vd / 2 + tol
+                x1, x2, y1, y2 = um(bb.GetLeft()) - grow, um(bb.GetRight()) + grow, -um(bb.GetBottom()) - grow, -um(bb.GetTop()) + grow
+                if x2 > x1 and y2 > y1:
+                    out += [f'    (via_keepout "" (rect {l} {x1:.1f} {y1:.1f} {x2:.1f} {y2:.1f}))' for l in layers]
+                    npad += 1
+    text = dsn_text
+    if out:
+        text = re.sub(r'(\n    \(via "?Via)', '\n' + '\n'.join(out) + r'\1', text, count=1)
+    if hole_gap:                   # between two new vias: copper gap = hole gap - 2 * annular ring
+        vv = max(hole_gap * 1000 - (vd - vh) + tol, 0)
+        # in the structure rule and in every net class rule (a class rule overrides the structure's)
+        text = re.sub(r'(\n(\s*)\(clearance [\d.]+\)\n)', lambda k: f'{k.group(1)}{k.group(2)}(clearance {vv:.0f} (type via_via))\n', text)
+    print(f'route_kicad_dsn: via keep-outs: {nh} drilled holes ({hole_gap} mm hole gap), {npad} SMD pads', flush=True)
+    return text
+
+
 def preflight(board, dsn_text, keep_routing):
     """Say what the router was actually given, and warn about the two silent ways it gets the wrong board.
 
@@ -124,6 +169,9 @@ def main():
     p.add_argument('--passes', type=int, default=int(os.getenv('MP', '100')))
     p.add_argument('--keep-routing', action='store_true', help='route around the existing tracks instead of stripping them')
     p.add_argument('--outer-only', action='store_true', help='keep signals off the inner layers (mark them as power layers in the DSN)')
+    p.add_argument('--hole-gap', type=float, default=0, help='fab hole-to-hole edge spacing in mm (JLCPCB DFM: 0.5): new vias keep it from every drilled hole and from each other')
+    p.add_argument('--no-via-in-pad', action='store_true', help='forbid new vias on SMD pads (pads over --max-pad mm on the smaller side are left alone)')
+    p.add_argument('--max-pad', type=float, default=1.4)
     a = p.parse_args()
     sys.path.insert(0, '/usr/lib/python3/dist-packages')
     import pcbnew  # here, so strip_routing imports without KiCad
@@ -165,6 +213,9 @@ def main():
         txt, n = re.subn(r'(\(layer "?In\d+\.Cu"?\s*\(type )signal', r'\1power', dsn.read_text())
         dsn.write_text(txt)
         print(f'route_kicad_dsn: outer layers only ({n} inner layers marked power)', flush=True)
+
+    if a.hole_gap or a.no_via_in_pad:
+        dsn.write_text(via_rules(pcbnew, board, dsn.read_text(), a.hole_gap, a.no_via_in_pad, a.max_pad))
 
     env = dict(os.environ)
     if a.backend == 'freerouting' and not env.get('FREERT'):

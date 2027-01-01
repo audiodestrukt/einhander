@@ -25,6 +25,24 @@ On this board the fan-out was not what made it route: the control is as good or 
 that power never depends on the router (the control left 71 mm of GND/3V3 as tracks) and that stuck pads
 show up as placement questions before any routing. The hole pairs are 0.43-0.49 mm, above JLCPCB's 0.2 mm.
 
+## Update 2: the pipeline ends in an orderable board or in no board
+
+The board above still failed our own order checks (4 hole pairs under 0.5 mm, 6 vias in the flash chip's
+pads, placement rotations unchecked). `route_dense.sh` now closes all three and refuses to leave a bundle
+otherwise:
+
+- `route_kicad_dsn.py --hole-gap 0.5 --no-via-in-pad`: via keep-outs in the router's input, round every
+  drilled hole and on every SMD pad, plus a via-to-via clearance. The router cannot place those vias;
+- step 7 gates are hard: `drc_check`, `dfm_check`, `check_floating`, no via in an SMD pad. A failure exits 1,
+  moves the routed board to `build/rejected.kicad_pcb` and deletes `fab/`;
+- step 8 builds `fab/` and runs `scripts/check_cpl.py`: every placed part's pads must lie on its
+  `imports/` footprint at the rotation in the placement file.
+
+This board, two runs: 0 open, 0 shorts, 0 hole pairs under 0.5 mm, 0 vias in pads, 76-84 vias,
+995-1032 mm of track, USB skew 0.2-2.2 mm with no vias, 27 of 27 rotations confirmed. `NAME=einhander bash
+scripts/route_dense.sh` prints `ORDERABLE`. Left to JLCPCB's placement preview: a tape orientation they
+correct on their side, which no offline check sees.
+
 ## Result (wrong-rules runs)
 
 |                      | Shipped `../pcb` (July, hand-finished) | `../pcb-rerun` (Oct, unattended) | this run |
